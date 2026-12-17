@@ -313,7 +313,7 @@ async function main() {
   check('wrapper-version-check 안내 없음 (세션 커밋 = 설치본 커밋)', 0, (UP.match(/wrapper-version-check/g) || []).length);
   check('세션 시작 때 "하네스 v9.0.0 → v9.0.1 로 업데이트됐습니다" 안내', true, UP.includes('하네스 v9.0.0 → v9.0.1 로 업데이트됐습니다'));
 
-  console.log('== 5. 세션이 켜져 있는 동안 하루가 지나면 자동 업데이트 (2026-10-23)');
+  console.log('== 5. 세션이 켜져 있는 동안 간격(2026-12-17 부터 한 시간)이 지나면 자동 업데이트 (2026-10-23)');
   // 원격에 v9.0.2 를 올리고, 확인 시각을 10분 전으로 → 실행 때는 건너뜀. 세션이 뜬 뒤 확인 시각을 25시간 전으로 돌리고 질문 1
   // → wrapper-version-check 가 뒤에서 self-update → v9.0.2. 질문 2 에서 "업데이트됐습니다" 안내 (한 세션 — stream-json 입력)
   fs.writeFileSync(path.join(SRC, 'VERSION'), '9.0.2\n');
@@ -349,6 +349,20 @@ async function main() {
   check('질문 2 에서 "업데이트됐습니다" 안내 (안내한 커밋 기록)', v902, notified);
   check('-p 라 끝날 때 "다음 실행부터 반영" 안내 (재시작 표시 처리)', true, SO.includes('하네스가 바뀌었습니다'));
   check('업데이트 잠금이 남지 않음', false, fs.existsSync(path.join(U, 'data', 'state', 'update.lock')));
+
+  console.log('== 6. 깨진 새 버전은 적용하지 않는다 (2026-12-17)');
+  // v9.0.3 = 훅 디스패처가 문법 오류로 죽는 버전. 확인 시각을 2시간 전으로 돌리고 실행 → 받은 직후 실행 확인에 실패 → v9.0.2 로 되돌림, 세션은 정상
+  fs.writeFileSync(path.join(SRC, 'cli', 'hook.js'), 'const = ;\n');
+  git(SRC, ['commit', '-qam', 'v9.0.3']); git(SRC, ['tag', 'v9.0.3']); git(SRC, ['push', '-q', path.join(U, 'origin.git'), 'main', 'v9.0.3']);
+  fs.writeFileSync(stampFile, JSON.stringify({ at: Date.now() - 2 * 60 * 60 * 1000 }));
+  const rb = spawnSync(file, [...pre, '-p', 'ok 라고만 답해', '--max-turns', '1', '--output-format', 'stream-json', '--verbose', '--model', MODEL], { cwd: A, env, encoding: 'utf8', timeout: 300000, maxBuffer: 64 * 1024 * 1024 });
+  const BR = (rb.stdout || '') + (rb.stderr || '');
+  check('깨진 v9.0.3 을 받았지만 적용하지 않고 v9.0.2 유지', v902, headOfH());
+  check('원격의 v9.0.3 태그는 실제로 받아 왔음 (확인까지 갔다는 뜻)', true, (() => { try { return !!git(path.join(U, 'harness'), ['rev-parse', 'v9.0.3']); } catch { return false; } })());
+  check('"실행 확인에 실패해 이전 버전을 유지" 안내', true, BR.includes('실행 확인에 실패해 이전 버전'));
+  check('세션은 이전 버전으로 정상 실행 (init 받음)', true, BR.includes('"subtype":"init"'));
+  check('되돌린 설치본에 로컬 변경이 남지 않음', '', (() => { try { return git(path.join(U, 'harness'), ['status', '--porcelain', '--untracked-files=no']); } catch { return '?'; } })());
+  check('업데이트 잠금이 남지 않음 (깨진 버전 뒤)', false, fs.existsSync(path.join(U, 'data', 'state', 'update.lock')));
 
   console.log('');
   console.log(`wrapper-e2e: 성공 ${PASS} · 실패 ${FAIL}${UNDECIDED ? ` · 판정 불가 ${UNDECIDED}(모델 거절 — 훅은 단위 테스트가 본다)` : ''} (${MODE}, ${process.platform})`);

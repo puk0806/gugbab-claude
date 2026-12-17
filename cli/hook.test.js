@@ -340,6 +340,63 @@ test('경계: manifest 를 못 읽으면 도구 이벤트는 막고(안전), 그
   assert.strictEqual(run(s, 'Stop', { hook_event_name: 'Stop' }).code, 0);
 });
 
+// ── 실행 확인(--selfcheck)과 업데이트 도중 manifest 다시 읽기 (2026-12-17) ──
+const selfcheck = (s, env = {}) => spawnSync(process.execPath, [HOOK, '--selfcheck'], { input: '', encoding: 'utf8', timeout: 20000, env: { ...process.env, GUGBAB_HOME: s.code, GUGBAB_DATA: s.data, ...env } });
+
+test('정상: --selfcheck — 디스패처가 뜨고 manifest 가 판정되면 약속한 한 줄 + exit 0, 훅은 하나도 실행하지 않음', () => {
+  const s = setup({ SessionStart: [H('mark')], PreToolUse: [H('block')] });
+  const mark = path.join(s.data, 'mark');
+  const r = selfcheck(s, { MARK_FILE: mark });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, 'gugbab-hook-ok\n');
+  assert.strictEqual(fs.existsSync(mark), false, '확인만 하고 훅은 돌리지 않음');
+});
+
+test('악성: --selfcheck — manifest 가 깨졌거나(잘린 JSON·배열·필수 항목 없음·없는 파일) 형식이 다르면 exit 1, 확인 글을 찍지 않음', () => {
+  for (const body of ['{broken', '[]', 'null', '"gugbab-hook-ok"', JSON.stringify({ items: {} }), JSON.stringify({ items: [], hookOrder: {} }), JSON.stringify({ hookOrder: {} }), null]) {
+    const s = setup({});
+    const f = path.join(s.code, 'manifest.json');
+    if (body === null) fs.rmSync(f); else fs.writeFileSync(f, body);
+    const r = selfcheck(s);
+    assert.strictEqual(r.status, 1, String(body));
+    assert.ok(!/gugbab-hook-ok/.test(r.stdout), String(body));
+    assert.match(r.stderr, /실행 확인 실패/);
+  }
+});
+
+test('악성: --selfcheck 는 정확히 그 인자일 때만 — 이벤트 이름에 섞어도 확인 글을 찍지 않고 훅 입력으로 속일 수 없음', () => {
+  const s = setup({ PreToolUse: [H('block')] });
+  for (const ev of ['--selfcheck=1', 'selfcheck', '--SELFCHECK']) {
+    const r = spawnSync(process.execPath, [HOOK, ev], { input: '{}', encoding: 'utf8', env: { ...process.env, GUGBAB_HOME: s.code, GUGBAB_DATA: s.data } });
+    assert.ok(!/gugbab-hook-ok/.test(r.stdout), ev);
+  }
+  const r = run(s, 'PreToolUse', { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: '--selfcheck' } });
+  assert.strictEqual(r.code, 2, '평소 이벤트에서는 가드가 그대로 막음');
+});
+
+test('경계: 업데이트가 manifest 를 바꾸는 찰나(잠깐 깨진 파일)에 읽어도 다시 읽어 통과 — 도구가 헛되이 막히지 않음', () => {
+  const s = setup({ PreToolUse: [H('allow')] });
+  const f = path.join(s.code, 'manifest.json');
+  const good = fs.readFileSync(f, 'utf8');
+  fs.writeFileSync(f, good.slice(0, Math.floor(good.length / 2)));
+  // 0.1초 뒤 온전한 파일로 바꿔 놓는 다른 프로세스 (git checkout 이 끝난 것)
+  const fixer = require('child_process').spawn(process.execPath, ['-e', `setTimeout(()=>{const fs=require('fs');fs.writeFileSync(${JSON.stringify(f + '.tmp')},${JSON.stringify(good)});fs.renameSync(${JSON.stringify(f + '.tmp')},${JSON.stringify(f)})},100)`], { stdio: 'ignore' });
+  const r = run(s, 'PreToolUse', pre());
+  fixer.kill();
+  assert.strictEqual(r.code, 0, r.stderr);
+  assert.strictEqual(r.json.hookSpecificOutput.permissionDecision, 'allow');
+});
+
+test('경계: manifest 가 끝내 깨져 있으면 다시 읽기를 마친 뒤 도구 이벤트를 막음(안전) — 1초 안에 판정', () => {
+  const s = setup({ PreToolUse: [H('allow')] });
+  fs.writeFileSync(path.join(s.code, 'manifest.json'), '[1,2,3]');
+  const t0 = Date.now();
+  const r = run(s, 'PreToolUse', pre());
+  assert.strictEqual(r.code, 2);
+  assert.match(r.stderr, /manifest/);
+  assert.ok(Date.now() - t0 < 3000, '다시 읽기는 합쳐 0.3초');
+});
+
 test('경계: 이벤트 인자가 없거나 이상하면 아무것도 안 하고 통과', () => {
   const s = setup({ PreToolUse: [H('allow')] });
   for (const ev of ['', '../x', 'Pre ToolUse']) {

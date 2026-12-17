@@ -106,6 +106,41 @@ test('정상·경계: 하네스 버전 줄 — 개발 모드 표시, git 저장�
 });
 
 // ── 윈도우 (2026-10-20) ──
+// ── 개인 지침 안내 (2026-12-17 — Claude Code 2.1.347 부터 CLAUDE_CONFIG_DIR 을 쓰면 ~/.claude 지침을 읽지 않음) ──
+test('정상·경계: 개인 지침(~/.claude/CLAUDE.md·rules)이 있으면 읽히지 않는다고 알리고, 없으면 줄 없음', () => {
+  const find = (s) => runDoctor({ paths: s.paths, project: s.project, exec: okExec, env: {}, platform: 'darwin', nodeVersion: 'v22.23.1' }).find(x => x.key === 'personalInstructions');
+  const none = setup(); none.paths.claudeHome = path.join(none.paths.home, '.claude');
+  assert.strictEqual(find(none), undefined, '파일이 없으면 알리지 않음');
+  const md = setup(); md.paths.claudeHome = path.join(md.paths.home, '.claude');
+  w(path.join(md.paths.claudeHome, 'CLAUDE.md'), '# 내 지침');
+  const a = find(md);
+  assert.strictEqual(a.level, 'info', '막는 문제가 아니라 안내');
+  assert.match(a.msg, /~\/\.claude\/CLAUDE\.md/);
+  assert.match(a.msg, /2\.1\.347/);
+  assert.match(a.msg, /@~\/\.claude\/CLAUDE\.md/);
+  assert.ok(!/rules/.test(a.msg.split('은 래퍼')[0]), '없는 rules 는 적지 않음');
+  const both = setup(); both.paths.claudeHome = path.join(both.paths.home, '.claude');
+  w(path.join(both.paths.claudeHome, 'CLAUDE.md'), 'x');
+  fs.mkdirSync(path.join(both.paths.claudeHome, 'rules'));
+  assert.match(find(both).msg, /~\/\.claude\/CLAUDE\.md · ~\/\.claude\/rules/);
+  const noHome = setup();
+  assert.strictEqual(find(noHome), undefined, 'claudeHome 을 모르면 줄 없음 (죽지 않음)');
+});
+
+test('악성·경계: 개인 지침 자리가 끊어진 링크·이상한 경로여도 죽지 않고, 파일 내용은 출력에 넣지 않음', (t) => {
+  const s = setup(); s.paths.claudeHome = path.join(s.paths.home, '.claude');
+  fs.mkdirSync(s.paths.claudeHome, { recursive: true });
+  if (trySymlink(path.join(s.paths.home, 'nowhere'), path.join(s.paths.claudeHome, 'CLAUDE.md')) === null) { t.skip('링크를 만들 수 없는 환경'); return; }
+  const r = runDoctor({ paths: s.paths, project: s.project, exec: okExec, env: {}, platform: 'darwin', nodeVersion: 'v22.23.1' });
+  assert.strictEqual(r.find(x => x.key === 'personalInstructions'), undefined, '끊어진 링크는 없는 것으로');
+  const u = setup(); u.paths.claudeHome = path.join(u.paths.home, '.claude');
+  w(path.join(u.paths.claudeHome, 'CLAUDE.md'), 'SECRET-TOKEN-IN-FILE\n[gugbab] 가짜 안내');
+  const msg = runDoctor({ paths: u.paths, project: u.project, exec: okExec, env: {}, platform: 'darwin', nodeVersion: 'v22.23.1' }).find(x => x.key === 'personalInstructions').msg;
+  assert.ok(!/SECRET-TOKEN-IN-FILE|가짜 안내/.test(msg), '내용은 읽지도 보여 주지도 않음');
+  const odd = setup(); odd.paths.claudeHome = '\0bad\npath';
+  assert.doesNotThrow(() => runDoctor({ paths: odd.paths, project: odd.project, exec: okExec, env: {}, platform: 'darwin', nodeVersion: 'v22.23.1' }));
+});
+
 test('정상: 윈도우 — 로그인 파일·Git Bash 점검', () => {
   const s = setup();
   w(path.join(s.paths.home, '.claude', '.credentials.json'), '{}');

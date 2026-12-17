@@ -15,7 +15,7 @@
  *        예전 래퍼의 재시작은 여전히 값을 넘기지 않아 매번 다시 시작하게 되므로)
  *   ② 값이 HEAD 와 다름 = 세션 도중(다른 세션 등에서) 하네스가 업데이트됨
  *      → 설정 폴더에 재시작 표시(.gugbab-restart)를 남겨 /exit 하면 래퍼가 새 버전으로 대화를 이어서 다시 띄우게 하고 안내
- *   ③ UserPromptSubmit (2026-10-23) — 세션이 켜져 있는 동안 마지막 업데이트 확인에서 24시간이 지났으면 self-update 를 뒤에서 띄워
+ *   ③ UserPromptSubmit·SessionStart (2026-10-23, 2026-12-17 1시간·SessionStart 추가) — 세션이 켜져 있는 동안 마지막 업데이트 확인에서 1시간이 지났으면 self-update 를 뒤에서 띄워
  *      자동 업데이트하고, 이 세션이 열린 뒤 하네스가 바뀌었으면 커밋마다 한 번 안내 + 재시작 표시 (아래 promptCheck)
  *   건너뜀: 개발 모드(GUGBAB_DEV≠0), 래퍼가 조립한 설정 폴더가 아님. ①②는 커밋을 알 수 없음(unknown·형식 틀림)·git 실패여도 건너뜀(⓪은 그대로)
  *
@@ -107,6 +107,7 @@ function checkResultText(rec, ver, now) {
     case 'not-ff': return `하네스 ${v} — 원격 이력이 달라 업데이트하지 않았습니다 (\`gugbab-claude doctor\`)`
     case 'failed': case 'error': return `하네스 ${v} — 업데이트 중 오류가 나 지금 버전으로 실행합니다 (\`gugbab-claude doctor\`)`
     case 'locked': return `하네스 ${v} — 다른 세션이 업데이트 중이라 이번엔 확인을 건너뛰었습니다`
+    case 'broken': return `하네스 ${v} — 새 버전이 실행 확인에 실패해 지금 버전을 유지합니다 (\`gugbab-claude doctor\`)`
     case 'no-tag': case 'no-target': case 'not-git': case 'bad-branch':
       return `하네스 ${v} — 업데이트를 확인하지 못했습니다 (${rec.result}, \`gugbab-claude doctor\`)`
     default: return null
@@ -163,14 +164,21 @@ function checkWrapperVersion({ env = process.env, headOf = defaultHeadOf, source
 
 // ── 세션 중 자동 업데이트 (2026-10-23) ──
 // 래퍼는 실행할 때만 업데이트를 확인하므로(1시간 간격), 며칠씩 켜 둔 세션은 새 버전을 받지 못했다.
-// UserPromptSubmit 마다 마지막 확인 시각(<데이터>/state/update-check.json)만 읽고, 24시간이 지났으면
+// UserPromptSubmit 마다 마지막 확인 시각(<데이터>/state/update-check.json)만 읽고, 1시간이 지났으면
 // 시작할 때와 같은 `node <하네스>/cli/main.js self-update` 를 뒤에서 따로 띄운다(질문은 기다리지 않음 — fetch·checkout 은 그쪽에서).
 // 실제 판정(채널·버전 고정·로컬 변경·fast-forward·잠금)은 self-update 가 그대로 한다. 바뀐 하네스는 다음 질문에서 아래 안내로 알린다
-const SESSION_INTERVAL_MS = 24 * 60 * 60 * 1000
+// 2026-12-17: 간격 24시간 → 1시간, 세션 시작(SessionStart — /clear·compact·resume 포함) 때도 확인, 끄기 GUGBAB_NO_SESSION_UPDATE=1.
+//   확인 시각(update-check.json)은 이 훅이 찍지 않는다 — 먼저 찍으면 뒤에서 도는 self-update 가 "방금 확인함" 으로 건너뛴다.
+//   대신 "띄운 시각"(session-update-spawn.json)을 따로 남겨 10분 안에는 다시 띄우지 않는다 — 버전 고정처럼 self-update 가
+//   확인 시각을 찍지 않고 끝나는 설치에서 질문마다 프로세스를 띄우지 않게
+const SESSION_INTERVAL_MS = 60 * 60 * 1000
+const SPAWN_THROTTLE_MS = 10 * 60 * 1000
+const truthy = (v) => typeof v === 'string' && /^(1|true|yes|on)$/i.test(v.trim())
 function defaultSpawnUpdate(home, env) {
   const { spawn } = require('child_process')
   const childEnv = { ...env }
   delete childEnv.GUGBAB_LAUNCH // 이 세션 시작 기록(last-check.json)을 덮어쓰지 않게
+  delete childEnv.GUGBAB_REEXEC // 물려받은 "방금 업데이트됨" 표시가 뒤 업데이트로 새지 않게
   const child = spawn(process.execPath, [path.join(home, 'cli', 'main.js'), 'self-update'], { cwd: home, env: childEnv, detached: true, stdio: 'ignore', windowsHide: true })
   child.on('error', () => {})
   child.unref()
@@ -178,6 +186,7 @@ function defaultSpawnUpdate(home, env) {
 
 function maybeSessionUpdate({ env = process.env, now = Date.now(), spawnUpdate = defaultSpawnUpdate } = {}) {
   if (env.GUGBAB_DEV !== '0') return 'dev'
+  if (truthy(env.GUGBAB_NO_SESSION_UPDATE)) return 'off'
   if (!wrapperConfigDir(env.CLAUDE_CONFIG_DIR)) return 'not-wrapper'
   const home = env.GUGBAB_HOME
   if (typeof home !== 'string' || !path.isAbsolute(home)) return 'no-home'
@@ -187,8 +196,24 @@ function maybeSessionUpdate({ env = process.env, now = Date.now(), spawnUpdate =
   const last = rec ? Number(rec.at) : NaN
   // 미래 시각·깨진 값은 확인할 때가 된 것으로 본다 (self-update 의 1시간 판정과 같은 방향)
   if (Number.isFinite(last) && last > 0 && last <= now && now - last < SESSION_INTERVAL_MS) return 'recent'
+  // 방금(10분 안) 띄웠으면 다시 띄우지 않는다. 기록을 못 남기면(링크·권한) 예전처럼 그냥 띄운다 — 실제 중복은 self-update 의 잠금이 막는다
+  const spawnFile = path.join(dataDir, 'state', 'session-update-spawn.json')
+  const sp = readRecord(spawnFile)
+  const spAt = sp ? Number(sp.at) : NaN
+  if (Number.isFinite(spAt) && spAt > 0 && spAt <= now && now - spAt < SPAWN_THROTTLE_MS) return 'throttled'
+  writeSmall(spawnFile, JSON.stringify({ at: now }))
   try { spawnUpdate(home, env) } catch { return 'spawn-failed' }
   return 'spawned'
+}
+
+// 작은 기록 쓰기 — 일반 파일 자리에만, 임시 파일 → rename (링크·폴더 자리면 손대지 않음)
+function writeSmall(f, text) {
+  try { if (!fs.lstatSync(f).isFile()) return false } catch { /* 없음 → 새로 */ }
+  const tmp = `${f}.${process.pid}.tmp`
+  try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(tmp, text, { flag: 'wx' }); fs.renameSync(tmp, f); return true } catch {
+    try { if (fs.lstatSync(tmp).isFile()) fs.rmSync(tmp) } catch { /* 없음 */ }
+    return false
+  }
 }
 
 // 세션 도중 업데이트 안내는 하네스 커밋마다 한 번 — 설정 폴더의 .gugbab-update-notified 에 알린 커밋을 남긴다
@@ -252,6 +277,9 @@ if (require.main === module) {
     process.exit(0)
   }
   if (event !== 'SessionStart') process.exit(0)
+  // 세션 시작 때도 뒤 업데이트 확인 (2026-12-17) — 막 실행한 세션은 래퍼가 방금 확인했으므로 띄우지 않고,
+  // 오래 켜 둔 세션의 /clear·compact·resume 에서만 실제로 뜬다. 안내는 다음 질문(UserPromptSubmit)에서
+  try { maybeSessionUpdate() } catch { /* 무시 */ }
   const source = typeof input.source === 'string' ? input.source : 'startup'
   let r
   try { r = checkWrapperVersion({ source }) } catch { process.exit(0) }

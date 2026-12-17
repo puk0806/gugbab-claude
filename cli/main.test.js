@@ -198,3 +198,120 @@ test('악성: first-run 이 깨진 manifest 를 만나도 세션을 막지 않�
   const r = run(s, ['first-run', '-p', 'x']);
   assert.strictEqual(r.status, 0);
 });
+
+// ── claude-update — 실행할 때 Claude Code 먼저 업데이트 (2026-12-17) ──
+// 래퍼가 self-update 앞에 부른다. 판정은 훅 모듈의 launchUpdate 가 하고, 이 명령은 건너뛸 때를 가리고 항상 0 으로 끝난다
+function setupCu({ state = 'on', hookSrc } = {}) {
+  const s = setup();
+  const mf = path.join(s.code, 'manifest.json');
+  const m = JSON.parse(fs.readFileSync(mf, 'utf8'));
+  m.items['hook:claude-version-check'] = { type: 'hook', state, path: '.claude/hooks/claude-version-check.js', hooks: [] };
+  fs.writeFileSync(mf, JSON.stringify(m));
+  s.cuLog = path.join(s.data, 'cu.json');
+  // 가짜 훅 모듈 — 불린 인자를 기록하고 한 줄 알린다
+  w(path.join(s.code, '.claude/hooks/claude-version-check.js'), hookSrc !== undefined ? hookSrc
+    : `exports.launchUpdate = async (o) => { require('fs').writeFileSync(process.env.CU_LOG, JSON.stringify({ stateDir: o.stateDir })); o.say('Claude Code 1.0.0 → 1.0.1 업데이트 중…'); return { result: 'updated' }; };\n`);
+  return s;
+}
+const runCu = (s, args = [], env = {}) => run(s, ['claude-update', ...args], { GUGBAB_DEV: '0', CU_LOG: s.cuLog, ...env });
+
+test('정상: claude-update — 훅 모듈의 launchUpdate 를 이 설치의 상태 폴더로 부르고, 안내는 stderr 로만, 항상 exit 0', () => {
+  const s = setupCu();
+  const r = runCu(s, ['--model', 'opus']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, '', 'stdout 은 쓰지 않음 (래퍼 출력 오염 방지)');
+  assert.match(r.stderr, /^\[gugbab\] Claude Code 1\.0\.0 → 1\.0\.1 업데이트 중…$/m);
+  assert.strictEqual(JSON.parse(fs.readFileSync(s.cuLog, 'utf8')).stateDir, path.join(s.data, 'state'));
+});
+
+test('경계: claude-update — 개발 모드·-p/--print 는 건너뜀 (스크립트를 3분까지 세우지 않게)', () => {
+  for (const [args, env] of [[[], { GUGBAB_DEV: '1' }], [['-p', 'x'], {}], [['--model', 'opus', '--print'], {}]]) {
+    const s = setupCu();
+    const r = runCu(s, args, env);
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.strictEqual(fs.existsSync(s.cuLog), false, JSON.stringify(args));
+    assert.strictEqual(r.stdout + r.stderr, '');
+  }
+});
+
+test('경계: claude-update — 세션을 열지 않는 호출(--version·--help·관리용 하위 명령)은 건너뛰고, 그런 낱말이 프롬프트·값 자리에 있을 뿐이면 그대로 올림', () => {
+  for (const args of [['--version'], ['-v'], ['--help'], ['-h'], ['mcp', 'list'], ['plugin', 'install', 'x'], ['config', 'list'], ['doctor'], ['--model', 'opus', '--version']]) {
+    const s = setupCu();
+    assert.strictEqual(runCu(s, args).status, 0);
+    assert.strictEqual(fs.existsSync(s.cuLog), false, JSON.stringify(args));
+  }
+  for (const args of [['mcp 설정 고쳐줘'], ['--model', 'opus', 'doctor'], ['fix the --versions flag'], ['-c'], ['--resume', 'mcp']]) {
+    const s = setupCu();
+    assert.strictEqual(runCu(s, args).status, 0);
+    assert.strictEqual(fs.existsSync(s.cuLog), true, JSON.stringify(args));
+  }
+});
+
+test('경계: claude-update — 이 프로젝트에서 claude-version-check 훅을 꺼 두었으면 올리지 않음', () => {
+  const s = setupCu({ state: 'off' });
+  const r = runCu(s);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(fs.existsSync(s.cuLog), false);
+});
+
+test('악성·이상: claude-update — 훅 모듈이 없거나 깨졌거나 던지거나 거부해도, manifest 가 깨져도 exit 0 으로 실행을 막지 않음', () => {
+  const cases = [
+    ['모듈이 문법 오류', 'const = ;\n'],
+    ['launchUpdate 가 함수 아님', "exports.launchUpdate = 'rm -rf ~';\n"],
+    ['launchUpdate 가 거부', "exports.launchUpdate = async () => { throw new Error('boom'); };\n"],
+    ['launchUpdate 가 바로 던짐', "exports.launchUpdate = () => { throw new Error('sync boom'); };\n"],
+    ['모듈이 종료 코드만 바꿔 놓음', 'process.exitCode = 7;\n'],
+  ];
+  for (const [desc, src] of cases) {
+    const s = setupCu({ hookSrc: src });
+    const r = runCu(s);
+    assert.strictEqual(r.status, 0, `${desc}: ${r.stderr}`);
+    assert.strictEqual(r.stdout, '', desc);
+  }
+  const s = setupCu();
+  fs.rmSync(path.join(s.code, '.claude/hooks/claude-version-check.js'));
+  assert.strictEqual(runCu(s).status, 0, '모듈 없음');
+  const t = setupCu();
+  fs.writeFileSync(path.join(t.code, 'manifest.json'), '{broken');
+  const r = runCu(t);
+  assert.strictEqual(r.status, 0, 'manifest 깨짐');
+  assert.strictEqual(fs.existsSync(t.cuLog), false, 'manifest 를 못 읽으면 올리지 않음');
+});
+
+test('정상(전 구간): 진짜 훅 모듈 + 가짜 claude + 가짜 레지스트리 — 새 버전이면 올린 뒤 끝나고, 한 시간 안 재실행은 조회조차 안 함', async (t) => {
+  if (process.platform === 'win32') { t.skip('윈도우는 자동 실행 안 함 조건'); return; }
+  const s = setupCu({ hookSrc: fs.readFileSync(path.join(__dirname, '..', '.claude', 'hooks', 'claude-version-check.js'), 'utf8') });
+  const verFile = path.join(s.data, 'claude-ver');
+  fs.writeFileSync(verFile, '2.1.348');
+  const bin = path.join(tmp('mn-bin-'), 'claude');
+  w(bin, `#!/bin/sh\nif [ "$1" = "update" ]; then echo run >> "${verFile}.runs"; printf 2.1.351 > "${verFile}"; echo "Successfully updated"; exit 0; fi\necho "$(cat "${verFile}") (Claude Code)"\n`);
+  fs.chmodSync(bin, 0o755);
+  let hits = 0;
+  const server = require('http').createServer((req, res) => { hits++; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ version: '2.1.351' })); });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  const env = { ...process.env, HOME: s.home, GUGBAB_HOME: s.code, GUGBAB_DATA: s.data, GUGBAB_DEV: '0', GUGBAB_CLAUDE_BIN: bin, GUGBAB_TEST_NPM_LATEST_URL: `http://127.0.0.1:${server.address().port}/latest` };
+  for (const k of ['GUGBAB_NO_CLAUDE_UPDATE', 'DISABLE_UPDATES', 'DISABLE_AUTOUPDATER', 'GUGBAB_STATE_DIR']) delete env[k];
+  const go = (extra = {}) => new Promise((ok) => {
+    const c = require('child_process').spawn(process.execPath, [MAIN, 'claude-update'], { cwd: s.proj, env: { ...env, ...extra } });
+    let err = ''; c.stderr.on('data', (d) => { err += d; });
+    c.on('exit', (code) => ok({ code, err }));
+  });
+  try {
+    const r = await go();
+    assert.strictEqual(r.code, 0, r.err);
+    assert.match(r.err, /Claude Code 2\.1\.348 → 2\.1\.351 업데이트 중/);
+    assert.match(r.err, /Claude Code 2\.1\.351 로 업데이트했습니다/);
+    assert.strictEqual(fs.readFileSync(verFile, 'utf8'), '2.1.351');
+    assert.strictEqual(fs.existsSync(path.join(s.data, 'state', 'claude-update.lock')), false, '잠금 풀림');
+    const r2 = await go();
+    assert.strictEqual(r2.code, 0);
+    assert.strictEqual(r2.err, '', '한 시간 안 — 조용히');
+    assert.strictEqual(hits, 1, '레지스트리는 한 번만 조회');
+    assert.strictEqual(fs.readFileSync(`${verFile}.runs`, 'utf8').trim().split('\n').length, 1, 'claude update 는 한 번만');
+    // 끄는 변수 — 기록이 없어도 조회하지 않음
+    fs.rmSync(path.join(s.data, 'state', 'claude-version.json'));
+    const r3 = await go({ GUGBAB_NO_CLAUDE_UPDATE: '1' });
+    assert.strictEqual(r3.code, 0);
+    assert.strictEqual(hits, 1, '끄면 조회하지 않음');
+  } finally { server.close(); }
+});

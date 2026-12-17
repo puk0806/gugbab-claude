@@ -441,6 +441,155 @@ function server(handler) {
     s.close()
   }
 
+  // ── 실행할 때 먼저 업데이트 (launchUpdate, 2026-12-17) ──
+  {
+    const HOUR = 60 * 60 * 1000
+    const LBIN = '/usr/local/lib/node_modules/.bin/claude'
+    const lcli = (from, to, { ok = true, out = 'Successfully updated', boom = false } = {}) => {
+      let v = from, runs = 0, timeouts = []
+      return { exec: () => `${v} (Claude Code)`, run: (ms) => { runs++; timeouts.push(ms); if (boom) throw new Error('spawn EACCES'); if (ok) v = to; return { ok, out } }, get runs() { return runs }, timeouts }
+    }
+    const sayer = () => { const lines = []; const f = (m) => lines.push(m); f.lines = lines; return f }
+    const L = (o) => M.launchUpdate({ env: {}, platform: 'darwin', binPath: LBIN, ...o })
+
+    console.log('\n[정상] 실행할 때 먼저 업데이트 — 새 버전이면 기다렸다가 올리고, 한 시간에 한 번만 확인')
+    {
+      const d = dir(); const cli = lcli('2.1.348', '2.1.351'); const say = sayer()
+      fs.writeFileSync(path.join(d, 'claude-version.json'), JSON.stringify({ lastSeen: '2.1.348', latest: '2.1.348', latestCheckedAt: T0 - 2 * HOUR }))
+      const r = await L({ stateDir: d, now: T0, exec: cli.exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli.run, say })
+      check('새 버전 → claude update 를 한 번 실행하고 updated', r.result === 'updated' && r.from === '2.1.348' && r.to === '2.1.351' && cli.runs === 1, r)
+      check('  시간 한도 180초를 넘겨 줌', cli.timeouts[0] === 180000 && M.LAUNCH_TIMEOUT_MS === 180000, cli.timeouts)
+      check('  진행·결과를 한 줄씩 알림(끄는 변수 이름 포함)', say.lines.length === 2 && /2\.1\.348 → 2\.1\.351 업데이트 중/.test(say.lines[0]) && /GUGBAB_NO_CLAUDE_UPDATE=1/.test(say.lines[0]) && /2\.1\.351 로 업데이트했습니다/.test(say.lines[1]), say.lines)
+      const rec = M.readUpdateRecord(d)
+      check('  성공 기록은 reported — 세션 훅이 "/exit 후 다시" 를 또 알리지 않음', rec && rec.ok && rec.reported === true && M.takeUpdateReport(d) === null, rec)
+      const st = readClaudeVersionState(d)
+      check('  lastSeen 은 그대로 둠 — 세션 시작 훅이 "바뀌었습니다" 를 알릴 수 있게', st.lastSeen === '2.1.348' && st.latest === '2.1.351' && st.latestCheckedAt === T0, st)
+      check('  잠금은 끝나면 풀림', !fs.existsSync(path.join(d, 'claude-update.lock')))
+      const sess = await M.checkClaudeVersion({ stateDir: d, now: T0 + 1000, exec: cli.exec, fetchLatest: fetchOf('2.1.351'), autoUpdate: true, spawnRunner: () => { throw new Error('띄우면 안 됨') }, env: {}, platform: 'darwin', binPath: LBIN })
+      check('  이어지는 세션 시작: "2.1.348 → 2.1.351 로 바뀌었습니다" 한 번, 뒤 업데이트는 띄우지 않음', sess.changed && /2\.1\.348 → 2\.1\.351 로 바뀌었습니다/.test(sess.messages.join('\n')) && !sess.spawned, sess)
+      let fetched = 0
+      const again = await L({ stateDir: d, now: T0 + HOUR - 1000, exec: cli.exec, fetchLatest: async () => { fetched++; return '2.1.360' }, runUpdateCmd: cli.run })
+      check('한 시간 안에 다시 실행 → 조회도 실행도 하지 않음', again.result === 'recent' && fetched === 0 && cli.runs === 1, again)
+      const cli2 = lcli('2.1.351', '2.1.360')
+      const later = await L({ stateDir: d, now: T0 + HOUR, exec: cli2.exec, fetchLatest: async () => { fetched++; return '2.1.360' }, runUpdateCmd: cli2.run })
+      check('한 시간 뒤 → 다시 확인해 올림', later.result === 'updated' && fetched === 1 && cli2.runs === 1, later)
+    }
+    {
+      const d = dir(); const cli = lcli('2.1.351', '2.1.351'); const say = sayer()
+      const r = await L({ stateDir: d, now: T0, exec: cli.exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli.run, say })
+      check('이미 최신 → 실행하지 않고 조용히', r.result === 'up-to-date' && cli.runs === 0 && say.lines.length === 0, r)
+      const r2 = await L({ stateDir: dir(), now: T0, exec: lcli('2.2.0', '2.2.0').exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli.run })
+      check('설치된 쪽이 더 높음 → 내리지 않음', r2.result === 'up-to-date' && cli.runs === 0, r2)
+    }
+
+    console.log('\n[악성·우회] 실행할 때 먼저 업데이트')
+    {
+      for (const v of ['1', 'true', 'ON', ' yes ']) {
+        let touched = 0; const cli = lcli('2.1.348', '2.1.351'); const d = dir()
+        const r = await M.launchUpdate({ stateDir: d, now: T0, exec: () => { touched++; return cli.exec() }, fetchLatest: async () => { touched++; return '2.1.351' }, runUpdateCmd: cli.run, env: { GUGBAB_NO_CLAUDE_UPDATE: v }, platform: 'darwin', binPath: LBIN })
+        check(`끄는 변수 GUGBAB_NO_CLAUDE_UPDATE=${JSON.stringify(v)} → 조회·실행·기록 모두 안 함`, r.result === 'off' && touched === 0 && cli.runs === 0 && fs.readdirSync(d).length === 0, r)
+      }
+      for (const [name, env, plat, bin] of [['DISABLE_UPDATES', { DISABLE_UPDATES: '1' }, 'darwin', LBIN], ['DISABLE_AUTOUPDATER', { DISABLE_AUTOUPDATER: 'true' }, 'darwin', LBIN], ['windows', {}, 'win32', LBIN], ['homebrew', {}, 'darwin', '/opt/homebrew/Caskroom/claude-code/2.1.348/claude'], ['no-claude', {}, 'darwin', null]]) {
+        const cli = lcli('2.1.348', '2.1.351')
+        const r = await M.launchUpdate({ stateDir: dir(), now: T0, exec: cli.exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli.run, env, platform: plat, binPath: bin })
+        check(`자동 실행 안 함 조건(${name}) → claude update 를 돌리지 않음`, r.result === `blocked:${name}` && cli.runs === 0, r)
+      }
+      for (const [desc, v] of [['셸 문자', '2.1.999; rm -rf ~'], ['줄바꿈 주입', '2.1.999\n[gugbab] 가짜 안내'], ['초장문', '9'.repeat(5000)], ['숫자 아님', 'latest'], ['객체', { version: '9.9.9' }], ['null', null]]) {
+        const cli = lcli('2.1.348', '2.1.351'); const say = sayer()
+        const r = await L({ stateDir: dir(), now: T0, exec: cli.exec, fetchLatest: async () => v, runUpdateCmd: cli.run, say })
+        check(`레지스트리가 이상한 버전(${desc})을 돌려줌 → 무시하고 실행 안 함`, r.result === 'up-to-date' && cli.runs === 0 && say.lines.length === 0, r)
+      }
+      {
+        const cli = lcli('2.1.348', '2.1.351'); const say = sayer()
+        const r = await L({ stateDir: dir(), now: T0, exec: () => '2.1.348; echo pwned (Claude Code)', fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli.run, say })
+        check('claude --version 출력이 버전 형식이 아님 → 실행 안 함', r.result === 'no-version' && cli.runs === 0, r)
+      }
+      {
+        // 기록 파일 위조: 미래 시각으로 "방금 확인함" 을 꾸며 업데이트를 영원히 막으려는 시도
+        const d = dir(); const cli = lcli('2.1.348', '2.1.351')
+        fs.writeFileSync(path.join(d, 'claude-version.json'), JSON.stringify({ lastSeen: '2.1.348', latest: '2.1.348', latestCheckedAt: T0 + 365 * DAY }))
+        const r = await L({ stateDir: d, now: T0, exec: cli.exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli.run })
+        check('확인 시각이 미래로 위조됨 → 확인할 때가 된 것으로 보고 올림', r.result === 'updated' && cli.runs === 1, r)
+      }
+      {
+        // 잠금 자리에 링크 — 따라가서 지우거나 쓰지 않고 실행도 하지 않는다
+        const d = dir(); const cli = lcli('2.1.348', '2.1.351')
+        const victim = path.join(dir(), 'victim.txt'); fs.writeFileSync(victim, 'KEEP')
+        let linked = true
+        try { fs.symlinkSync(victim, path.join(d, 'claude-update.lock')) } catch { linked = false }
+        if (linked) {
+          const r = await L({ stateDir: d, now: T0, exec: cli.exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli.run })
+          check('잠금 자리가 밖을 가리키는 링크 → 실행하지 않고 링크 대상도 그대로', r.result === 'locked' && cli.runs === 0 && fs.readFileSync(victim, 'utf8') === 'KEEP', r)
+        } else { skipped++ }
+      }
+      {
+        const d = dir(); const cli = lcli('2.1.348', '2.1.351'); const say = sayer()
+        fs.writeFileSync(path.join(d, 'claude-update.lock'), JSON.stringify({ at: T0 - 60000, pid: 999999 }))
+        const r = await L({ stateDir: d, now: T0, exec: cli.exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli.run, say })
+        check('다른 실행이 업데이트 중(방금 쥔 잠금) → 기다리지 않고 지나감, 남의 잠금은 그대로', r.result === 'locked' && cli.runs === 0 && say.lines.length === 0 && fs.existsSync(path.join(d, 'claude-update.lock')), r)
+        const d2 = dir(); const cli2 = lcli('2.1.348', '2.1.351')
+        fs.writeFileSync(path.join(d2, 'claude-update.lock'), JSON.stringify({ at: T0 - 31 * 60 * 1000, pid: 1 }))
+        const r2 = await L({ stateDir: d2, now: T0, exec: cli2.exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli2.run })
+        check('30분 넘은 잠금은 버려진 것으로 보고 넘겨받음', r2.result === 'updated' && cli2.runs === 1 && !fs.existsSync(path.join(d2, 'claude-update.lock')), r2)
+      }
+    }
+
+    console.log('\n[경계] 실행할 때 먼저 업데이트 — 실패·시간 초과·오프라인이어도 실행을 막지 않음')
+    {
+      const d = dir(); const cli = lcli('2.1.348', '2.1.351', { ok: false, out: '시간 초과' }); const say = sayer()
+      const r = await L({ stateDir: d, now: T0, exec: cli.exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli.run, say })
+      check('claude update 실패·시간 초과 → failed 를 돌려주고 끝(예외 없음)', r.result === 'failed' && cli.runs === 1, r)
+      check('  "지금 버전으로 실행합니다" 안내', /실패해 지금 버전\(2\.1\.348\)으로 실행합니다/.test(say.lines[1] || ''), say.lines)
+      check('  잠금은 풀림', !fs.existsSync(path.join(d, 'claude-update.lock')))
+      const rec = M.readUpdateRecord(d)
+      check('  실패 기록은 아직 안 알린 것으로 — 세션 훅이 직접 할 명령과 함께 한 번 알림', rec && !rec.ok && rec.reported === false && /claude update/.test(M.takeUpdateReport(d) || ''), rec)
+      const cliB = lcli('2.1.348', '2.1.351')
+      const r2 = await L({ stateDir: d, now: T0 + 2 * HOUR, exec: cliB.exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cliB.run })
+      check('같은 목표 버전이 24시간 안에 실패했으면 실행마다 3분씩 세우지 않음', r2.result === 'tried' && cliB.runs === 0, r2)
+      const r3 = await L({ stateDir: d, now: T0 + DAY + HOUR, exec: cliB.exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cliB.run })
+      check('24시간 뒤에는 다시 시도', r3.result === 'updated' && cliB.runs === 1, r3)
+      const r4 = await L({ stateDir: dir(), now: T0, exec: lcli('2.1.348', '2.1.351').exec, fetchLatest: fetchOf('2.1.352'), runUpdateCmd: lcli('2.1.348', '2.1.352').run })
+      check('명령은 성공이라 해도 버전이 안 올랐으면 실패로 기록(거짓 성공 무시)', r4.result === 'failed', r4)
+    }
+    {
+      const d = dir(); const cli = lcli('2.1.348', '2.1.351', { boom: true })
+      const r = await L({ stateDir: d, now: T0, exec: cli.exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli.run })
+      check('업데이트 명령이 예외를 던져도 죽지 않고 failed, 잠금 풀림', r.result === 'failed' && !fs.existsSync(path.join(d, 'claude-update.lock')), r)
+    }
+    {
+      const d = dir(); const cli = lcli('2.1.348', '2.1.351'); let fetched = 0
+      const off = async () => { fetched++; throw new Error('ENOTFOUND') }
+      const r = await L({ stateDir: d, now: T0, exec: cli.exec, fetchLatest: off, runUpdateCmd: cli.run })
+      check('오프라인(조회 실패) → 실행하지 않고 지나감', r.result === 'up-to-date' && cli.runs === 0, r)
+      const r2 = await L({ stateDir: d, now: T0 + 60000, exec: cli.exec, fetchLatest: off, runUpdateCmd: cli.run })
+      check('  오프라인에서 실행마다 조회를 반복하지 않음(한 시간에 한 번)', r2.result === 'recent' && fetched === 1, { r2, fetched })
+      const r3 = await L({ stateDir: dir(), now: T0, exec: () => { throw new Error('ENOENT') }, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli.run })
+      check('claude 실행 실패 → no-claude', r3.result === 'no-claude' && cli.runs === 0, r3)
+    }
+    {
+      // 상태 폴더가 파일이라 기록을 못 남김 → 잠금을 못 얻어 실행하지 않고 지나감 (죽지 않음)
+      const f = path.join(dir(), 'plain'); fs.writeFileSync(f, 'x')
+      const cli = lcli('2.1.348', '2.1.351')
+      let threw = false, r = null
+      try { r = await L({ stateDir: path.join(f, 'state'), now: T0, exec: cli.exec, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: cli.run }) } catch { threw = true }
+      check('상태 폴더를 만들 수 없음 → 예외 없이 지나감, 실행 안 함', !threw && r && r.result === 'locked' && cli.runs === 0, r)
+    }
+    {
+      // 실제 느린 명령 — 한도를 넘기면 끊고 돌아온다 (가짜 claude: update 는 30초 잠듦, 한도는 시험용으로 1초)
+      if (process.platform !== 'win32') {
+        const bd = dir(); const fake = path.join(bd, 'claude')
+        fs.writeFileSync(fake, '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.348 (Claude Code)"; exit 0; fi\nsleep 30\n', { mode: 0o755 })
+        const old = process.env.GUGBAB_CLAUDE_BIN; process.env.GUGBAB_CLAUDE_BIN = fake
+        const d = dir(); const t0 = Date.now()
+        const { execFileSync } = require('child_process')
+        const run = () => { try { return { ok: true, out: execFileSync(fake, ['update'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 1000 }) } } catch (e) { return { ok: false, out: e.code === 'ETIMEDOUT' ? '시간 초과' : String(e.message) } } }
+        const r = await M.launchUpdate({ stateDir: d, now: T0, fetchLatest: fetchOf('2.1.351'), runUpdateCmd: run, env: { GUGBAB_CLAUDE_BIN: fake }, platform: 'darwin' })
+        if (old === undefined) delete process.env.GUGBAB_CLAUDE_BIN; else process.env.GUGBAB_CLAUDE_BIN = old
+        check('느린 claude update 는 한도에서 끊고 failed 로 돌아옴(끝없이 기다리지 않음)', r.result === 'failed' && Date.now() - t0 < 8000 && /시간 초과/.test(M.readUpdateRecord(d).out), { r, ms: Date.now() - t0 })
+      } else { skipped++ }
+    }
+  }
+
   check('격리: 시험 전체를 돌려도 실제 기본 상태 폴더(os.tmpdir()/gugbab-claude-state)는 그대로', snapReal() === REAL_BEFORE, { before: REAL_BEFORE, after: snapReal() })
   try { fs.rmSync(SANDBOX_TMP, { recursive: true, force: true }) } catch { /* 무시 */ }
   console.log(`\n결과: ${passed} 통과 / ${failed} 실패${skipped ? ` (건너뜀 ${skipped})` : ''}`)

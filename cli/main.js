@@ -2,6 +2,7 @@
 // gugbab-claude 하위 명령 — bin/gugbab-claude 가 부른다
 //   prepare [--no-update]   업데이트 → 프로젝트 확인 → 조립, 설정 폴더 경로를 stdout 으로 (래퍼 실행 직전)
 //   self-update             업데이트만 — 갱신됐으면 exit 10 (래퍼가 새 버전으로 다시 실행, 2026-10-19)
+//   claude-update [claude 인자…]  Claude Code 먼저 업데이트 (래퍼가 self-update 앞에 부름, 2026-12-17) — 항상 exit 0
 //   compose                 조립만
 //   status                  이 프로젝트에 적용된 항목 요약
 //   doctor                  설치·조립 상태 점검
@@ -121,6 +122,30 @@ switch (cmd) {
     // 래퍼 전용 — 갱신됐으면 종료 코드 10 (래퍼가 새 버전 자신으로 다시 실행), 아니면 0. stdout 은 쓰지 않는다
     process.exit(autoUpdate().updated ? 10 : 0);
     break;
+  case 'claude-update': {
+    // 래퍼 전용 (2026-12-17) — claude 를 띄우기 전에 Claude Code 를 먼저 올린다(하네스 업데이트보다 앞). 항상 exit 0, stdout 은 쓰지 않는다
+    //   건너뜀: 개발 모드 · -p/--print(스크립트를 3분까지 세우지 않게) · GUGBAB_NO_CLAUDE_UPDATE=1 · claude-version-check 훅을 끈 프로젝트
+    //   판정·한도(한 시간에 한 번, 180초)·기록은 훅 모듈의 launchUpdate 가 한다. 어떤 오류든 실행을 막지 않는다
+    const rest = args.slice(1);
+    //   세션을 열지 않는 호출(--version·--help, claude 의 관리용 하위 명령)도 건너뜀 — 버전 한 줄 보려고 3분을 기다리지 않게
+    const QUICK_FLAGS = new Set(['-p', '--print', '-v', '--version', '-h', '--help']);
+    const QUICK_CMDS = new Set(['mcp', 'plugin', 'plugins', 'config', 'doctor', 'install', 'update', 'auth', 'setup-token', 'agents']);
+    if (paths.dev || rest.some(a => QUICK_FLAGS.has(a)) || QUICK_CMDS.has(rest[0])) process.exit(0);
+    let launchUpdate = null;
+    try {
+      const manifest = JSON.parse(fs.readFileSync(paths.manifestPath, 'utf8'));
+      const project = resolveProject(process.cwd(), paths.dataDir);
+      if (resolve(manifest, loadLayers(paths, project)).enabled.has('hook:claude-version-check')) {
+        launchUpdate = require(path.join(paths.harnessRoot, 'hooks', 'claude-version-check.js')).launchUpdate;
+      }
+    } catch { launchUpdate = null; }
+    if (typeof launchUpdate !== 'function') process.exit(0);
+    // Ctrl+C — 기본 동작(바로 종료)이면 잠금이 남는다. 받아 두면 `claude update` 만 끝나고 launchUpdate 가 잠금을 풀고 돌아온다
+    process.on('SIGINT', () => {});
+    // 바로 던지는 경우(동기 예외)까지 받는다 — 이 명령의 실패가 claude 실행을 막으면 안 된다
+    Promise.resolve().then(() => launchUpdate({ stateDir: paths.stateDir, say: (m) => process.stderr.write(`[gugbab] ${m}\n`) })).then(() => process.exit(0), () => process.exit(0));
+    break;
+  }
   case 'status': {
     const { manifest, project, resolved } = context();
     const version = require('./update').versionInfo({ codeHome: paths.codeHome, stateDir: paths.stateDir, dev: paths.dev });
@@ -138,6 +163,8 @@ switch (cmd) {
   case 'update': {
     const ch = readChannel({ codeHome: paths.codeHome, stateDir: paths.stateDir });
     try { fs.rmSync(path.join(paths.stateDir, 'update-check.json'), { force: true }); } catch { /* 없음 */ }
+    // 직접 부른 업데이트는 "실행 확인에 실패해 되돌린 커밋" 기록도 지우고 바로 다시 시도한다 (2026-12-17)
+    try { fs.rmSync(path.join(paths.stateDir, require('./update').BAD_FILE), { force: true }); } catch { /* 없음 */ }
     const r = checkUpdate({ codeHome: paths.codeHome, stateDir: paths.stateDir, ...channelOf(ch), dev: paths.dev, pin: null });
     process.stdout.write((r.message || `[gugbab] ${r.updated ? '갱신됨' : r.skipped === 'up-to-date' ? `이미 최신 (${r.version})` : `건너뜀 (${r.skipped})`}`) + '\n');
     break;

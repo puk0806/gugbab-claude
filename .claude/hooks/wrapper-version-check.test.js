@@ -301,7 +301,7 @@ console.log('\n[버전 안내 — 이상·경계]')
 }
 
 // ─── 세션 중 자동 업데이트 (UserPromptSubmit, 2026-10-23) ───
-// 래퍼는 실행할 때만 업데이트를 확인해서 며칠 켜 둔 세션은 새 버전을 받지 못했다 — 24시간이 지나면 질문할 때 뒤에서 self-update
+// 래퍼는 실행할 때만 업데이트를 확인해서 며칠 켜 둔 세션은 새 버전을 받지 못했다 — 간격(2026-12-17 부터 1시간, 그 전 24시간)이 지나면 질문할 때 뒤에서 self-update
 const { maybeSessionUpdate, promptCheck, SESSION_INTERVAL_MS } = require('./wrapper-version-check.js')
 const DAY = SESSION_INTERVAL_MS
 console.log('\n[세션 중 자동 업데이트 — 정상]')
@@ -311,7 +311,7 @@ const spy = () => { const calls = []; const fn = (home, env) => calls.push({ hom
 {
   const s = withCli(setup()); stamp(s, NOW - DAY - 1)
   const sp = spy()
-  check('마지막 확인에서 24시간 넘음 → self-update 를 띄움', maybeSessionUpdate({ env: envOf(s, { GUGBAB_LAUNCH: L }), now: NOW, spawnUpdate: sp }) === 'spawned' && sp.calls.length === 1 && sp.calls[0].home === s.home, sp.calls)
+  check('마지막 확인에서 간격(1시간) 넘음 → self-update 를 띄움', maybeSessionUpdate({ env: envOf(s, { GUGBAB_LAUNCH: L }), now: NOW, spawnUpdate: sp }) === 'spawned' && sp.calls.length === 1 && sp.calls[0].home === s.home, sp.calls)
 }
 {
   const s = withCli(setup())
@@ -345,7 +345,7 @@ console.log('\n[세션 중 자동 업데이트 — 경계]')
 {
   const s = withCli(setup()); stamp(s, NOW - DAY + 60000)
   const sp = spy()
-  check('24시간 안(23시간 59분) → 띄우지 않음', maybeSessionUpdate({ env: envOf(s), now: NOW, spawnUpdate: sp }) === 'recent' && sp.calls.length === 0)
+  check('간격 안(1분 모자람) → 띄우지 않음', maybeSessionUpdate({ env: envOf(s), now: NOW, spawnUpdate: sp }) === 'recent' && sp.calls.length === 0)
 }
 {
   const s = withCli(setup()); stamp(s, NOW - DAY - 1)
@@ -393,6 +393,106 @@ console.log('\n[세션 중 자동 업데이트 — 악성·이상]')
     const sp2 = spy()
     check('cli/main.js 가 밖을 가리키는 링크 → 띄우지 않음', maybeSessionUpdate({ env: envOf(t), now: NOW, spawnUpdate: sp2 }) === 'no-cli' && sp2.calls.length === 0)
   } else skip('cli/main.js 가 밖을 가리키는 링크', WIN_NO_SYMLINK)
+}
+
+// ─── 2026-12-17: 1시간 간격 · 띄운 시각 기록(10분 안 재실행 방지) · 끄는 변수 · 세션 시작 때도 확인 ───
+console.log('\n[세션 중 자동 업데이트 — 1시간 간격·다시 띄우기 제한 (2026-12-17)]')
+const spawnRec = (s) => path.join(s.home, 'state', 'session-update-spawn.json')
+const checkStamp = (s) => path.join(s.home, 'state', 'update-check.json')
+{
+  check('간격은 1시간', SESSION_INTERVAL_MS === 60 * 60 * 1000, SESSION_INTERVAL_MS)
+  const s = withCli(setup()); stamp(s, NOW - 61 * 60 * 1000)
+  const before = fs.readFileSync(checkStamp(s), 'utf8')
+  const sp = spy()
+  check('마지막 확인에서 61분 → 띄움', maybeSessionUpdate({ env: envOf(s), now: NOW, spawnUpdate: sp }) === 'spawned' && sp.calls.length === 1)
+  check('  확인 시각(update-check.json)은 훅이 건드리지 않음 — 뒤 self-update 가 "방금 확인함" 으로 건너뛰지 않게', fs.readFileSync(checkStamp(s), 'utf8') === before)
+  check('  띄운 시각을 따로 기록', JSON.parse(fs.readFileSync(spawnRec(s), 'utf8')).at === NOW)
+  check('  바로 다음 질문(뒤 업데이트가 아직 도는 중) → 다시 띄우지 않음', maybeSessionUpdate({ env: envOf(s), now: NOW + 5000, spawnUpdate: sp }) === 'throttled' && sp.calls.length === 1)
+  check('  9분 59초 뒤에도 띄우지 않음', maybeSessionUpdate({ env: envOf(s), now: NOW + 10 * 60 * 1000 - 1000, spawnUpdate: sp }) === 'throttled' && sp.calls.length === 1)
+  check('  10분 뒤에도 확인 시각이 그대로면(버전 고정·실패) 다시 띄움', maybeSessionUpdate({ env: envOf(s), now: NOW + 10 * 60 * 1000, spawnUpdate: sp }) === 'spawned' && sp.calls.length === 2)
+  stamp(s, NOW + 11 * 60 * 1000)
+  check('  뒤 업데이트가 확인 시각을 찍은 뒤 → recent', maybeSessionUpdate({ env: envOf(s), now: NOW + 12 * 60 * 1000, spawnUpdate: sp }) === 'recent' && sp.calls.length === 2)
+}
+{
+  const s = withCli(setup()); stamp(s, NOW - 59 * 60 * 1000)
+  const sp = spy()
+  check('경계: 59분 → 띄우지 않음', maybeSessionUpdate({ env: envOf(s), now: NOW, spawnUpdate: sp }) === 'recent' && sp.calls.length === 0)
+  const t = withCli(setup()); stamp(t, NOW - DAY)
+  check('경계: 정확히 1시간 → 띄움', maybeSessionUpdate({ env: envOf(t), now: NOW, spawnUpdate: sp }) === 'spawned')
+}
+{
+  for (const v of ['1', 'true', 'YES', ' on ']) {
+    const s = withCli(setup()); stamp(s, NOW - DAY - 1)
+    const sp = spy()
+    check(`끄는 변수 GUGBAB_NO_SESSION_UPDATE=${JSON.stringify(v)} → 띄우지 않음`, maybeSessionUpdate({ env: envOf(s, { GUGBAB_NO_SESSION_UPDATE: v }), now: NOW, spawnUpdate: sp }) === 'off' && sp.calls.length === 0 && !fs.existsSync(spawnRec(s)))
+  }
+  for (const v of ['0', '', 'no', 'false']) {
+    const s = withCli(setup()); stamp(s, NOW - DAY - 1)
+    const sp = spy()
+    check(`끄는 변수가 꺼짐 값(${JSON.stringify(v)}) → 평소대로 띄움`, maybeSessionUpdate({ env: envOf(s, { GUGBAB_NO_SESSION_UPDATE: v }), now: NOW, spawnUpdate: sp }) === 'spawned')
+  }
+}
+{
+  // 악성: 띄운 시각 기록을 위조해 업데이트를 영원히 막으려는 시도 — 미래 시각·깨진 값·초대용량은 무시하고 띄운다
+  for (const [desc, val] of [['미래 시각', JSON.stringify({ at: NOW + DAY })], ['깨진 JSON', '{x'], ['숫자 아님', JSON.stringify({ at: 'x' })], ['배열', '[1]'], ['음수', JSON.stringify({ at: -1 })], ['초대용량', JSON.stringify({ at: NOW, pad: 'x'.repeat(10000) })]]) {
+    const s = withCli(setup()); stamp(s, NOW - DAY - 1)
+    fs.writeFileSync(spawnRec(s), val)
+    const sp = spy()
+    check(`악성: 띄운 시각 기록이 ${desc} → 막히지 않고 띄움`, maybeSessionUpdate({ env: envOf(s), now: NOW, spawnUpdate: sp }) === 'spawned' && sp.calls.length === 1)
+  }
+}
+{
+  // 악성: 띄운 시각 기록 자리에 밖을 가리키는 링크 — 링크 대상은 건드리지 않고, 업데이트는 그대로 띄운다
+  const s = withCli(setup()); stamp(s, NOW - DAY - 1)
+  const victim = path.join(s.d, 'victim.txt'); fs.writeFileSync(victim, 'KEEP')
+  if (trySymlink(victim, spawnRec(s)) !== null) {
+    const sp = spy()
+    const r = maybeSessionUpdate({ env: envOf(s), now: NOW, spawnUpdate: sp })
+    check('악성: 기록 자리가 링크 → 링크 대상을 덮어쓰지 않음', fs.readFileSync(victim, 'utf8') === 'KEEP' && fs.lstatSync(spawnRec(s)).isSymbolicLink())
+    check('  업데이트는 그대로 띄움(실제 중복은 self-update 잠금이 막음)', r === 'spawned' && sp.calls.length === 1, r)
+  } else skip('띄운 시각 기록 자리가 링크', WIN_NO_SYMLINK)
+  const t = withCli(setup()); stamp(t, NOW - DAY - 1)
+  fs.mkdirSync(spawnRec(t), { recursive: true })
+  const sp2 = spy()
+  check('경계: 기록 자리가 폴더 → 죽지 않고 띄움', maybeSessionUpdate({ env: envOf(t), now: NOW, spawnUpdate: sp2 }) === 'spawned' && fs.statSync(spawnRec(t)).isDirectory())
+}
+{
+  // 실제 띄우기: 물려받은 "방금 업데이트됨" 표시(GUGBAB_REEXEC)는 뒤 프로세스로 넘기지 않는다
+  const s = withCli(setup())
+  const out = path.join(s.d, 'child-reexec.json')
+  fs.writeFileSync(path.join(s.home, 'cli', 'main.js'), `require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify({ reexec: process.env.GUGBAB_REEXEC || null, launch: process.env.GUGBAB_LAUNCH || null }))\n`)
+  const r = maybeSessionUpdate({ env: { ...process.env, ...envOf(s, { GUGBAB_REEXEC: '1', GUGBAB_LAUNCH: L }) }, now: NOW })
+  let got = null
+  for (let i = 0; i < 100 && !got; i++) { try { got = JSON.parse(fs.readFileSync(out, 'utf8')) } catch { spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},50)']) } }
+  check('뒤 프로세스에 GUGBAB_REEXEC·GUGBAB_LAUNCH 를 넘기지 않음', r === 'spawned' && got && got.reexec === null && got.launch === null, got)
+}
+{
+  // 세션 시작(SessionStart) 때도 확인 — 실제 훅 프로세스. 느린 뒤 업데이트(3초)를 기다리지 않고 바로 끝난다
+  const s = withCli(setup()); stamp(s, NOW - DAY - 1) // NOW 는 과거 → 실제 시각 기준으로 한참 지남
+  const out = path.join(s.d, 'ss-child.txt')
+  fs.writeFileSync(path.join(s.home, 'cli', 'main.js'), `setTimeout(() => require('fs').writeFileSync(${JSON.stringify(out)}, process.argv.slice(2).join(' ')), 3000)\n`)
+  const t0 = Date.now()
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'wrapper-version-check.js')], { input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'compact' }), encoding: 'utf8', timeout: 20000, env: { ...process.env, ...envOf(s), GUGBAB_NO_SESSION_UPDATE: '' } })
+  const waited = Date.now() - t0
+  check('SessionStart: 훅은 느린 뒤 업데이트를 기다리지 않고 끝남 (exit 0)', r.status === 0 && waited < 2500, { status: r.status, waited })
+  check('  띄운 시각 기록이 남음', fs.existsSync(spawnRec(s)))
+  let got = null
+  for (let i = 0; i < 120 && got === null; i++) { try { got = fs.readFileSync(out, 'utf8') } catch { spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},50)']) } }
+  check('  훅이 끝난 뒤에도 뒤 프로세스가 끝까지 돌아 self-update 를 실행', got === 'self-update', got)
+  const t = withCli(setup()); stamp(t, NOW - DAY - 1)
+  const out2 = path.join(t.d, 'ss-child.txt')
+  fs.writeFileSync(path.join(t.home, 'cli', 'main.js'), `require('fs').writeFileSync(${JSON.stringify(out2)}, 'ran')\n`)
+  const r2 = spawnSync(process.execPath, [path.join(__dirname, 'wrapper-version-check.js')], { input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }), encoding: 'utf8', timeout: 20000, env: { ...process.env, ...envOf(t), GUGBAB_NO_SESSION_UPDATE: '1' } })
+  spawnSync(process.execPath, ['-e', 'setTimeout(()=>{},600)'])
+  check('SessionStart: 끄는 변수면 띄우지 않음', r2.status === 0 && !fs.existsSync(out2) && !fs.existsSync(spawnRec(t)))
+}
+{
+  const { checkWrapperVersion: cwv } = require('./wrapper-version-check.js')
+  const s = setup()
+  fs.mkdirSync(path.join(s.home, 'state'), { recursive: true })
+  fs.writeFileSync(path.join(s.home, 'state', 'last-check.json'), JSON.stringify({ launch: L, at: NOW, result: 'broken' }))
+  const r = cwv({ env: envOf(s, { GUGBAB_LAUNCH: L }), headOf: headIs(A), now: NOW })
+  check('깨진 새 버전을 되돌린 실행 → "실행 확인에 실패해 지금 버전을 유지" 안내', r.notice && /실행 확인에 실패해 지금 버전을 유지/.test(r.notice), r)
 }
 
 console.log('\n[세션 중 자동 업데이트 — 안내]')

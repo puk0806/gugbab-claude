@@ -8,6 +8,8 @@
  *      실패·오프라인·이상 응답은 조용히 건너뛰고, 조회 결과는 캐시해 같은 날 다시 조회하지 않는다.
  *      DISABLE_UPDATES·DISABLE_AUTOUPDATER·윈도우·Homebrew 면 실행하지 않고 알리기만. 같은 목표 버전은 24시간에 한 번만 시도,
  *      잠금(claude-update.lock, 30분)으로 동시 실행 방지. 결과(claude-update.json)는 다음 SessionStart·질문 때 한 번 알림
+ *   ④ 실행할 때(2026-12-17) — 래퍼가 claude 를 띄우기 전에 launchUpdate 로 먼저 올린다(한 시간에 한 번, 한도 180초, 실행은 막지 않음,
+ *      끄기 GUGBAB_NO_CLAUDE_UPDATE=1). ②③의 뒤 업데이트는 오래 켜 둔 세션용으로 남는다
  *   ③ UserPromptSubmit — 켜 둔 세션은 기록만 읽고, 마지막 확인에서 24시간이 지났으면 확인·업데이트를 뒤에서 띄움(질문은 기다리지 않음)
  *
  *   기록: <상태 폴더>/claude-version.json  { lastSeen, latest, latestCheckedAt }
@@ -230,10 +232,10 @@ function releaseLock(stateDir) { try { const f = path.join(stateDir, LOCK_FILE);
 
 const clean = (s) => String(s || '').replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 300)
 
-function defaultRunUpdateCmd() {
+function defaultRunUpdateCmd(timeoutMs = UPDATE_TIMEOUT_MS) {
   const bin = process.env.GUGBAB_CLAUDE_BIN || 'claude'
   try {
-    return { ok: true, out: execFileSync(bin, ['update'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: UPDATE_TIMEOUT_MS, maxBuffer: 1024 * 1024, windowsHide: true }) }
+    return { ok: true, out: execFileSync(bin, ['update'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true }) }
   } catch (e) { return { ok: false, out: `${e.stdout || ''} ${e.stderr || ''} ${e.code === 'ETIMEDOUT' ? '시간 초과' : e.message || ''}` } }
 }
 
@@ -266,6 +268,52 @@ async function runUpdate({ stateDir = defaultStateDir(), now = Date.now(), mode 
     const ok = !!(r && r.ok) && !!to && cmpVer(to, from) > 0
     writeJson(path.join(stateDir, UPDATE_FILE), { at: now, from, target: latest, to, ok, out: clean(r && r.out), bin: clean(binUsed).slice(0, 200), reported: false })
     return ok ? 'updated' : 'failed'
+  } finally { releaseLock(stateDir) }
+}
+
+// ── 실행할 때 먼저 업데이트 (2026-12-17) ──
+// 뒤에서 올린 새 버전은 다음 실행에야 쓰였다 → 래퍼가 claude 를 띄우기 직전에(`gugbab-claude claude-update`, 하네스 업데이트보다 먼저)
+// 최신 버전을 확인하고 더 높으면 `claude update` 를 기다렸다가 띄운다. 그래서 이번 세션부터 새 버전으로 열린다.
+//   한 시간에 한 번만 확인(claude-version.json 의 latestCheckedAt — 세션 훅과 같은 기록), `claude update` 한도 180초,
+//   실패·시간 초과·오프라인이어도 결과만 돌려주고 실행은 막지 않는다. 끄기: GUGBAB_NO_CLAUDE_UPDATE=1
+//   자동 실행 안 함 조건(DISABLE_UPDATES·DISABLE_AUTOUPDATER·윈도우·Homebrew)과 잠금·같은 목표 24시간 재시도 제한은 세션 훅과 같다
+//   성공 기록은 reported:true(이미 새 버전으로 열리므로 "/exit 후 다시" 안내가 필요 없음), 실패 기록은 세션 훅이 한 번 알린다
+const LAUNCH_INTERVAL_MS = 60 * 60 * 1000
+const LAUNCH_TIMEOUT_MS = 180 * 1000
+async function launchUpdate({ stateDir = defaultStateDir(), now = Date.now(), exec = defaultExec, fetchLatest = defaultFetchLatest, runUpdateCmd = defaultRunUpdateCmd, env = process.env, platform = process.platform, binPath, say = () => {} } = {}) {
+  if (truthy(env.GUGBAB_NO_CLAUDE_UPDATE)) return { result: 'off' }
+  if (truthy(env.DISABLE_UPDATES)) return { result: 'blocked:DISABLE_UPDATES' }
+  if (truthy(env.DISABLE_AUTOUPDATER)) return { result: 'blocked:DISABLE_AUTOUPDATER' }
+  if (platform === 'win32') return { result: 'blocked:windows' }
+  const st = readClaudeVersionState(stateDir)
+  // 미래 시각·깨진 값은 확인할 때가 된 것으로 본다
+  if (st.latestCheckedAt && st.latestCheckedAt <= now && now - st.latestCheckedAt < LAUNCH_INTERVAL_MS) return { result: 'recent' }
+  let out = ''
+  try { out = exec() } catch { return { result: 'no-claude' } }
+  const from = parseVersion(String(out || ''))
+  if (!from) return { result: 'no-version' }
+  let latest = null
+  try { latest = await fetchLatest() } catch { latest = null }
+  if (!validVer(latest)) latest = st.latest
+  // lastSeen 은 그대로 둔다 — 세션 시작 훅이 "A → B 로 바뀌었습니다" 를 알릴 수 있게. 조회 실패여도 한 시간은 다시 묻지 않는다
+  writeState(stateDir, { lastSeen: st.lastSeen, latest: latest || null, latestCheckedAt: now })
+  if (!latest || cmpVer(latest, from) <= 0) return { result: 'up-to-date', from }
+  const resolvedBin = binPath === undefined ? posixResolve(env.GUGBAB_CLAUDE_BIN || 'claude') : binPath
+  const blocked = autoUpdateBlocked({ env, platform, binPath: resolvedBin })
+  if (blocked) return { result: `blocked:${blocked}`, from, latest }
+  const last = readUpdateRecord(stateDir)
+  if (last && last.target === latest && !last.ok && last.at <= now && now - last.at < DAY_MS) return { result: 'tried', from, latest }
+  if (!acquireLock(stateDir, now)) return { result: 'locked', from, latest }
+  try {
+    say(`Claude Code ${from} → ${latest} 업데이트 중… (최대 3분 · 끄려면 GUGBAB_NO_CLAUDE_UPDATE=1)`)
+    let r = null
+    try { r = runUpdateCmd(LAUNCH_TIMEOUT_MS) } catch (e) { r = { ok: false, out: String((e && e.message) || '') } }
+    let to = null
+    try { to = parseVersion(String(exec() || '')) } catch { to = null }
+    const ok = !!(r && r.ok) && !!to && cmpVer(to, from) > 0
+    writeJson(path.join(stateDir, UPDATE_FILE), { at: now, from, target: latest, to, ok, out: clean(r && r.out), bin: clean(resolvedBin || '').slice(0, 200), reported: ok })
+    say(ok ? `Claude Code ${to} 로 업데이트했습니다` : `Claude Code 업데이트에 실패해 지금 버전(${to || from})으로 실행합니다 — 직접: \`claude update\``)
+    return { result: ok ? 'updated' : 'failed', from, latest, to }
   } finally { releaseLock(stateDir) }
 }
 
@@ -350,7 +398,7 @@ function maybeSessionCheck({ stateDir = defaultStateDir(), now = Date.now(), spa
   return { messages, spawned }
 }
 
-module.exports = { checkClaudeVersion, readClaudeVersionState, parseVersion, cmpVer, REGISTRY_URL, winResolve, npmPackageVersion, runUpdate, maybeSessionCheck, autoUpdateBlocked, acquireLock, readUpdateRecord, takeUpdateReport }
+module.exports = { checkClaudeVersion, readClaudeVersionState, parseVersion, cmpVer, REGISTRY_URL, winResolve, npmPackageVersion, runUpdate, launchUpdate, LAUNCH_INTERVAL_MS, LAUNCH_TIMEOUT_MS, maybeSessionCheck, autoUpdateBlocked, acquireLock, readUpdateRecord, takeUpdateReport }
 
 if (require.main === module && process.argv[2] === '--run-update') {
   // 뒤에서 도는 업데이트 프로세스 — 훅이 detached 로 띄운다. 출력·종료 코드는 아무도 보지 않으니 결과는 기록 파일로만

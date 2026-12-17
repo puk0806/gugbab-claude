@@ -52,6 +52,16 @@ function runDoctor({ paths, project, exec = defaultExec, env = process.env, plat
     } catch { /* 훅 없음 */ }
   }
 
+  // 개인 지침 (2026-12-17) — Claude Code 2.1.347 부터 CLAUDE_CONFIG_DIR 을 쓰면 ~/.claude 의 지침(CLAUDE.md·rules)을 읽지 않는다(공식 변경 기록).
+  //   래퍼는 프로젝트별 설정 폴더를 CLAUDE_CONFIG_DIR 로 넘기므로 해당된다. 그 파일이 있을 때만 알린다
+  if (paths.claudeHome) {
+    const has = ['CLAUDE.md', 'rules'].filter(n => { try { fs.statSync(path.join(paths.claudeHome, n)); return true; } catch { return false; } });
+    if (has.length) {
+      add('personalInstructions', 'info', `개인 지침(~/.claude/${has.join(' · ~/.claude/')})은 래퍼 세션에서 읽히지 않습니다 — Claude Code 2.1.347 부터 CLAUDE_CONFIG_DIR 을 쓰면 ~/.claude 지침을 읽지 않습니다. ` +
+        '쓰려면 프로젝트 CLAUDE.md(나만 쓰려면 CLAUDE.local.md)에 `@~/.claude/CLAUDE.md` 한 줄을 넣으세요 (docs/USAGE.md 문제 해결)');
+    }
+  }
+
   // 하네스 버전·채널 (main 채널인데 안정 버전 태그가 생겼으면 stable 로 바꾸는 법 안내)
   if (paths.stateDir) {
     const v = require('./update').versionInfo({ codeHome: paths.codeHome, stateDir: paths.stateDir, dev: paths.dev });
