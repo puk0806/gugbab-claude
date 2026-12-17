@@ -147,7 +147,9 @@
 - 버전은 GitHub 태그(`v1.0.0`, `v1.0.1` …)로 관리합니다 — [릴리스 목록](https://github.com/puk0806/gugbab-claude/releases). **main 에 PR 이 머지될 때마다 새 버전 태그가 자동으로 붙고**(PR 마다 버전을 올림), 기본 설치(stable)는 최신 태그를 따라가므로 다음 실행 때 자동으로 받습니다.
 - 지금 버전·채널은 `gugbab-claude status` 의 "버전" 줄 또는 `gugbab-claude doctor` 로 확인합니다.
 - 실행할 때 1시간에 한 번 원격을 확인해 fast-forward 로만 갱신합니다(3초 제한, 오프라인이면 건너뜀). 바로 받으려면 `gugbab-claude update`.
-- **세션을 켜 둔 채로 하루가 지나면** 질문할 때 같은 확인을 뒤에서 돌려 자동으로 업데이트합니다(질문은 기다리지 않음). 업데이트되면 다음 답변 맨 위에 한 번 알려 줍니다 — 이미 연결된 훅·스킬·커맨드는 바로 새 버전으로 동작하고, 룰·CLAUDE.md·에이전트·설정은 `/exit` 하면 래퍼가 새 버전으로 대화를 이어서 다시 시작할 때 반영됩니다. 질문 없이 켜 두기만 한 세션은 확인하지 않습니다. 여러 세션이 동시에 확인하지 않도록 잠금(`state/update.lock`)을 씁니다(2026-10-23).
+- **Claude Code 를 먼저 올립니다**(2026-12-17): 실행할 때 하네스보다 앞서 Claude Code 새 버전을 확인하고, 있으면 `claude update` 가 끝나기를 기다렸다가 세션을 엽니다 — 그 세션부터 새 버전입니다. 한 시간에 한 번만 확인하고, 업데이트는 최대 3분까지만 기다리며, 실패·시간 초과·오프라인이어도 지금 버전으로 그대로 실행합니다(같은 버전이 실패했으면 24시간 동안 다시 시도하지 않고, 실패 내용은 세션에서 한 번 알려 줍니다). `-p`(한 번 실행)·`--version`/`--help`·`mcp` 같은 관리용 하위 명령·개발 모드·윈도우·Homebrew 설치·`DISABLE_UPDATES`/`DISABLE_AUTOUPDATER` 를 켠 경우는 기다리지 않습니다. 끄려면 `GUGBAB_NO_CLAUDE_UPDATE=1`.
+- **세션을 켜 둔 채로 한 시간이 지나면** 질문할 때(그리고 `/clear`·압축·이어하기로 세션이 다시 시작될 때) 하네스 확인을 뒤에서 돌려 자동으로 업데이트합니다(질문은 기다리지 않음). 업데이트되면 다음 답변 맨 위에 한 번 알려 줍니다 — 이미 연결된 훅·스킬·커맨드는 바로 새 버전으로 동작하고, 룰·CLAUDE.md·에이전트·설정은 `/exit` 하면 래퍼가 새 버전으로 대화를 이어서 다시 시작할 때 반영됩니다. Claude Code 본체는 실행 중에 바꿀 수 없어 다음 실행 때 올라갑니다. 질문 없이 켜 두기만 한 세션은 확인하지 않습니다. 여러 세션이 동시에 확인하지 않도록 잠금(`state/update.lock`)을 씁니다(2026-10-23, 2026-12-17 하루 → 한 시간). 끄려면 `GUGBAB_NO_SESSION_UPDATE=1`.
+- **깨진 새 버전은 적용하지 않습니다**(2026-12-17): 새 버전으로 바꾼 직후 그 버전의 훅 디스패처와 하위 명령이 실제로 뜨는지 확인하고, 뜨지 않으면 바로 이전 버전으로 되돌린 뒤 알려 줍니다. 확인이 시간 초과로 끊기면 한 번 더 확인합니다. 되돌린 버전은 24시간 동안 다시 받아 보지 않고(그 사이 고친 새 버전이 올라오면 바로 받음), `gugbab-claude update` 는 바로 다시 시도합니다.
 - 특정 버전으로 고정·되돌리기: 설치 명령에 `--version v1.0.0` (자동 최신화 끔). 다시 최신을 따라가려면 옵션 없이 설치 명령을 다시 실행합니다.
 - `~/gugbab` 을 직접 고쳐 두었거나 원격 이력이 달라졌으면 덮어쓰지 않고 경고만 합니다 — `~/gugbab` 은 직접 수정하지 마세요.
 - 채널을 바꾸거나 버전을 고정하려면 설치 명령을 옵션과 함께 다시 실행합니다 (`--channel` · `--version` · `--ref`).
@@ -160,6 +162,8 @@
 |---|---|
 | `command not found: gugbab-claude` | 설치가 셸 설정(`~/.zshrc` 등)에 PATH 를 넣었으면 새 터미널을 열거나 `source ~/.zshrc`. 넣지 않았으면(`--no-modify-path`·셸 문자가 든 경로·쓸 수 없는 설정 파일) 설치가 알려 준 한 줄을 직접 넣기 |
 | "Not logged in" | 먼저 그냥 `claude` 로 한 번 로그인. 래퍼는 같은 로그인을 씁니다 — Claude Code 업데이트 뒤 이 문제가 생기면 `gugbab-claude doctor` 결과를 확인하세요 |
+| 개인 지침(`~/.claude/CLAUDE.md`·`~/.claude/rules`)이 적용되지 않음 · "`~/.claude/CLAUDE.md` no longer loads because `CLAUDE_CONFIG_DIR` is set" 안내 | Claude Code 2.1.347 부터 `CLAUDE_CONFIG_DIR` 을 쓰면 `~/.claude` 의 지침을 읽지 않습니다(공식 변경 기록). 래퍼는 프로젝트마다 설정 폴더를 `CLAUDE_CONFIG_DIR` 로 넘기므로 해당됩니다. 개인 지침을 쓰려면 그 프로젝트의 `CLAUDE.md`(나만 쓰려면 `CLAUDE.local.md`)에 `@~/.claude/CLAUDE.md` 한 줄을 넣으세요. 모든 프로젝트에 적용되는 하네스 공통 규칙은 그대로 읽힙니다. 해당 파일이 있는지는 `gugbab-claude doctor` 가 알려 줍니다 |
+| 실행할 때 "Claude Code … 업데이트 중…" 에서 잠깐 멈춤 | 의도된 동작 — 새 버전을 먼저 올린 뒤 세션을 엽니다(최대 3분, 한 시간에 한 번 확인). 끄려면 `GUGBAB_NO_CLAUDE_UPDATE=1` |
 | 세션을 끝낼 때마다 Codex 리뷰를 요구 | 쓰지 않으면 `/harness` 에서 "Codex 리뷰" 묶음을 끄거나 `gugbab-claude off bundle:codex-review` |
 | 코드를 고칠 때마다 "깨끗한 Claude 리뷰 필요" | Codex 리뷰가 돌지 않는 프로젝트에서 대화 모르는 리뷰어(`clean-reviewer`)가 대신 리뷰합니다(기본 켬). 쓰지 않으면 `/harness` 에서 "깨끗한 리뷰" 묶음을 끄거나 `gugbab-claude off bundle:clean-review` |
 | 바꿨는데 반영이 안 됨 | 룰·에이전트·설정은 `/exit` 후 다시 시작해야 반영. `gugbab-claude status` 의 ⚠ 줄 확인 |
