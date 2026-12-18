@@ -27,6 +27,23 @@ const PRIORITY_CONTEXT = ['hook:wrapper-version-check']; // "첫 답변 맨 위�
 const CAP = 9000; // 공식 상한 10,000자(넘으면 파일 경로 + 앞 2,000자만) — 여유를 둔다
 const MAX_TOTAL_S = 600; // compose 가 settings 에 넣는 디스패처 timeout 상한과 같다
 
+// 실행 확인 (2026-12-17) — 업데이트가 새 버전으로 바꾼 직후 `node cli/hook.js --selfcheck` 로 부른다(cli/update.js verifyHarness).
+//   위 require 가 모두 읽히고 manifest 가 판정까지 되면 "gugbab-hook-ok" + exit 0. 훅은 하나도 실행하지 않는다
+//   이 응답 형식은 예전 버전의 업데이트 코드가 읽는 약속이므로 바꾸지 않는다
+if (process.argv[2] === '--selfcheck') {
+  try {
+    const m = JSON.parse(fs.readFileSync(getPaths().manifestPath, 'utf8'));
+    const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+    if (!isObj(m) || !isObj(m.items) || !isObj(m.hookOrder)) throw new Error('manifest.json 형식이 다름');
+    resolve(m, []);
+    process.stdout.write('gugbab-hook-ok\n');
+    process.exit(0);
+  } catch (e) {
+    process.stderr.write(`[gugbab] 실행 확인 실패: ${String(e && e.message).split('\n')[0]}\n`);
+    process.exit(1);
+  }
+}
+
 const event = process.argv[2] || '';
 if (!/^[A-Za-z]+$/.test(event)) process.exit(0);
 
@@ -53,8 +70,22 @@ function logError(hookId, msg) {
   } catch { /* 기록 실패는 무시 */ }
 }
 
+// manifest 읽기 — 뒤에서 도는 업데이트(git checkout)가 파일을 바꾸는 찰나에 읽으면 없거나 반쯤 쓰인 파일일 수 있다.
+// 그 한 번 때문에 도구가 막히지 않게 잠깐씩 쉬며 세 번까지 다시 읽는다 (2026-12-17, 합쳐 0.3초)
+function readManifest() {
+  let err;
+  for (let i = 0; i < 4; i++) {
+    try {
+      const v = JSON.parse(fs.readFileSync(paths.manifestPath, 'utf8'));
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v;
+      err = new Error('객체가 아님');
+    } catch (e) { err = e; }
+    if (i < 3) { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); } catch { /* 쉬지 못해도 다시 읽는다 */ } }
+  }
+  throw err;
+}
 let manifest;
-try { manifest = JSON.parse(fs.readFileSync(paths.manifestPath, 'utf8')); } catch (e) {
+try { manifest = readManifest(); } catch (e) {
   const msg = `[gugbab] manifest.json 을 읽지 못했습니다 (${paths.manifestPath}) — \`gugbab-claude doctor\` 로 확인하세요`;
   logError('-', `manifest 읽기 실패: ${e.message}`);
   process.stderr.write(msg + '\n');

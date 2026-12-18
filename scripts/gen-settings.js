@@ -185,7 +185,7 @@ hooks.Stop = [{ hooks: stopHooks }];
 // UserPromptSubmit — 매 질문마다 "한국어로 답변" 지시 주입 (Stop 검사와 짝) + 승인 여부 기록(task-confirm-guard)
 // 모든 템플릿·util 공통
 // progress-tracker: 승인된 계획 기록 (task-confirm-guard 와 같은 승인 판정 함수 공유)
-// wrapper-version-check(2026-10-23): 세션 중 24시간마다 자동 업데이트 + 업데이트 안내
+// wrapper-version-check(2026-10-23): 세션 중 1시간마다(2026-12-17, 그 전 24시간) 자동 업데이트 + 업데이트 안내
 hooks.UserPromptSubmit = [{ hooks: [H('korean-response-guard.js'), H('task-confirm-guard.js'), H('progress-tracker.js'), H('config-change-audit.js'), ...(withWrapperVersionCheck ? [H('wrapper-version-check.js')] : []), ...(withClaudeVersionCheck ? [H('claude-version-check.js')] : [])] }];
 // claude-version-check(2026-11-11): 켜 둔 세션도 24시간마다 Claude Code 최신 확인·자동 업데이트를 뒤에서 띄우고, 결과를 한 번 알림
 // config-change-audit: ConfigChange 의 systemMessage 는 화면에 안 나와(공식) 대기 파일에 두었다가 다음 질문 때 additionalContext 로 전한다 (2026-11-09)

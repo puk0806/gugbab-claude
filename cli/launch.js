@@ -77,7 +77,9 @@ async function main(argv, baseEnv) {
   if (!target) { say('claude 를 찾지 못했습니다 — Claude Code 를 먼저 설치하세요'); return 127; }
 
   // 자동 업데이트 — 갱신됐으면(exit 10) 새 버전의 래퍼로 다시 실행. 다시 실행된 쪽(GUGBAB_REEXEC=1)은 건너뜀
+  //   Claude Code 먼저(2026-12-17, sh 래퍼와 같은 순서) — 윈도우는 실행 중 파일 잠금 때문에 실제로는 올리지 않고 바로 끝난다
   if (env.GUGBAB_REEXEC !== '1') {
+    runNode(mainJs, ['claude-update', ...argv], env);
     env.GUGBAB_LAUNCH = `${process.pid}-${Math.floor(Date.now() / 1000)}`;
     const u = runNode(mainJs, ['self-update'], env);
     if (u.status === 10 && fs.existsSync(launchJs)) {

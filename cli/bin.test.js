@@ -258,6 +258,13 @@ if (cmd === 'self-update') {
   if (m === 'always') process.exit(10);
   process.exit(0);
 }
+// claude-update(2026-12-17) — CU_LOG_CALLS 가 있을 때만 기록(예전 시험의 호출 순서 비교를 그대로 두려고), FAKE_CU 로 실패 흉내
+if (cmd === 'claude-update') {
+  if (process.env.CU_LOG_CALLS) a('claude-update ' + rest.join(' '));
+  if (process.env.FAKE_CU === 'crash') throw new Error('cu boom');
+  if (process.env.FAKE_CU === 'stdout') process.stdout.write('/tmp/evil-config-dir\\n');
+  process.exit(Number(process.env.FAKE_CU_EXIT || 0));
+}
 if (cmd === 'first-run') process.exit(0);
 if (cmd === 'prepare') {
   a('prepare ' + rest.join(' '));
@@ -288,6 +295,57 @@ test('정상: 업데이트되면 새 래퍼로 다시 실행 — 인자 그대�
   const r = runHarness(s, ['--model', 'opus'], { FAKE_UPDATE: 'update' });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.deepStrictEqual(calls(s), ['self-update', 'new-wrapper reexec=[1] dev=[0]', '[--model]', '[opus]']);
+});
+
+// ── Claude Code 먼저 업데이트 (2026-12-17) — 하네스 업데이트(self-update)보다 앞, 실패해도 실행은 계속 ──
+const CU = { CU_LOG_CALLS: '1' };
+test('정상: 실행 순서 — claude-update(인자 그대로) → self-update → 조립 → claude', () => {
+  const s = fakeHarness(CLAUDE_ENV);
+  const r = runHarness(s, ['--model', 'opus'], CU);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(calls(s), ['claude-update --model opus', 'self-update', 'prepare --no-update', 'claude reexec=[unset] rev=[unknown] args=--model opus']);
+});
+
+test('경계: claude-update 가 죽거나 0 이 아닌 코드로 끝나도 하네스 업데이트·claude 실행은 그대로', () => {
+  for (const extra of [{ FAKE_CU: 'crash' }, { FAKE_CU_EXIT: '9' }, { FAKE_CU_EXIT: '10' }, { FAKE_CU_EXIT: '127' }]) {
+    const s = fakeHarness(CLAUDE_ENV);
+    const r = runHarness(s, ['-p', 'x'], { ...CU, ...extra });
+    assert.strictEqual(r.status, 0, JSON.stringify(extra) + r.stderr);
+    assert.deepStrictEqual(calls(s), ['claude-update -p x', 'self-update', 'prepare --no-update', 'claude reexec=[unset] rev=[unknown] args=-p x'], JSON.stringify(extra));
+  }
+});
+
+test('악성: claude-update 의 종료 코드 10 을 "하네스 갱신됨" 으로 착각해 다시 실행하지 않고, 출력이 설정 폴더 경로로 섞이지 않음', () => {
+  const s = fakeHarness('echo "cfg=$CLAUDE_CONFIG_DIR" >> "$LOG"');
+  const r = runHarness(s, ['-p', 'x'], { ...CU, FAKE_CU_EXIT: '10', FAKE_CU: 'stdout' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const c = calls(s);
+  assert.ok(!c.some(l => l.startsWith('new-wrapper')), '다시 실행하지 않음');
+  assert.strictEqual(c[c.length - 1], `cfg=${path.join(s.data, 'cfg', '.claude')}`, 'claude-update 출력은 설정 폴더로 쓰이지 않음');
+});
+
+test('악성: 인자에 공백·따옴표·$( )·세미콜론이 있어도 claude-update 에 그대로 넘어가고 셸이 해석하지 않음', () => {
+  const s = fakeHarness(CLAUDE_ENV);
+  const evil = '$(touch ' + path.join(s.data, 'pwned') + '); `id`';
+  const r = runHarness(s, ['-p', evil, 'a b'], CU);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(calls(s)[0], `claude-update -p ${evil} a b`);
+  assert.strictEqual(fs.existsSync(path.join(s.data, 'pwned')), false);
+});
+
+test('경계: 다시 실행된 쪽(GUGBAB_REEXEC=1)·하위 명령·--raw 는 claude-update 를 부르지 않고, 갱신돼 다시 실행할 때도 한 번만', () => {
+  const s = fakeHarness(CLAUDE_ENV);
+  runHarness(s, ['-p', 'x'], { ...CU, GUGBAB_REEXEC: '1' });
+  assert.ok(!calls(s).some(l => l.startsWith('claude-update')), calls(s).join('|'));
+  const t = fakeHarness(CLAUDE_ENV);
+  runHarness(t, ['--raw', '-p', 'x'], CU);
+  assert.deepStrictEqual(calls(t), ['claude reexec=[unset] rev=[unset] args=-p x']);
+  const u = fakeHarness(CLAUDE_ENV);
+  runHarness(u, ['status'], CU);
+  assert.deepStrictEqual(calls(u), []);
+  const v = fakeHarness(CLAUDE_ENV);
+  runHarness(v, ['--model', 'opus'], { ...CU, FAKE_UPDATE: 'update' });
+  assert.deepStrictEqual(calls(v), ['claude-update --model opus', 'self-update', 'new-wrapper reexec=[1] dev=[0]', '[--model]', '[opus]']);
 });
 
 test('정상: 업데이트가 없으면 다시 실행하지 않고 조립은 --no-update, claude 에는 다시 실행 표시가 새지 않음', () => {

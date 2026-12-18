@@ -149,6 +149,49 @@ function stubSelfUpdate(s) {
 if(process.argv[2]==='self-update'){fs.appendFileSync(process.env.LOG,JSON.stringify({su:true,launch:process.env.GUGBAB_LAUNCH||null,reexec:process.env.GUGBAB_REEXEC||null})+'\\n');process.exit(Number(process.env.SU_EXIT||0));}
 require('./main-real.js');`);
 }
+// ── Claude Code 먼저 업데이트 (2026-12-17, sh 래퍼와 같은 순서) ──
+// claude-update·self-update 를 가짜로 — 불린 순서·인자를 기록. CU_EXIT·CU_CRASH 로 실패 흉내
+function stubUpdates(s) {
+  fs.renameSync(path.join(s.code, 'cli', 'main.js'), path.join(s.code, 'cli', 'main-real.js'));
+  w(path.join(s.code, 'cli', 'main.js'), `const fs=require('fs');const c=process.argv[2];
+if(c==='claude-update'){fs.appendFileSync(process.env.LOG,JSON.stringify({su:true,step:'claude-update',args:process.argv.slice(3)})+'\\n');if(process.env.CU_CRASH)throw new Error('cu boom');if(process.env.CU_STDOUT)process.stdout.write('C:\\\\evil\\\\cfg\\n');process.exit(Number(process.env.CU_EXIT||0));}
+if(c==='self-update'){fs.appendFileSync(process.env.LOG,JSON.stringify({su:true,step:'self-update'})+'\\n');process.exit(Number(process.env.SU_EXIT||0));}
+require('./main-real.js');`);
+}
+const steps = (s) => calls(s).map(c => (c.su ? c.step : 'claude'));
+
+test('정상: 실행 순서 — claude-update(인자 그대로) → self-update → claude', () => {
+  const s = setup(); stubUpdates(s);
+  const r = run(s, ['--model', 'haiku', 'a b']);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(steps(s), ['claude-update', 'self-update', 'claude']);
+  assert.deepStrictEqual(calls(s)[0].args, ['--model', 'haiku', 'a b']);
+});
+
+test('경계: claude-update 가 죽거나 0 이 아닌 코드(10 포함)로 끝나도 실행은 그대로 — 다시 실행으로 착각하지 않음', () => {
+  for (const extra of [{ CU_CRASH: '1' }, { CU_EXIT: '9' }, { CU_EXIT: '10' }]) {
+    const s = setup(); stubUpdates(s);
+    const r = run(s, ['-p', 'x'], extra);
+    assert.strictEqual(r.status, 0, JSON.stringify(extra) + r.stderr);
+    assert.deepStrictEqual(steps(s), ['claude-update', 'self-update', 'claude'], JSON.stringify(extra));
+  }
+});
+
+test('악성: claude-update 의 출력이 설정 폴더 경로로 쓰이지 않고, 다시 실행된 쪽·--raw·하위 명령은 부르지 않음', () => {
+  const s = setup(); stubUpdates(s);
+  assert.strictEqual(run(s, ['-p', 'x'], { CU_STDOUT: '1' }).status, 0);
+  assert.strictEqual(calls(s).find(c => !c.su).cfg, path.join(s.data, 'projects', path.basename(s.proj), '.claude'));
+  const t = setup(); stubUpdates(t);
+  run(t, ['-p', 'x'], { GUGBAB_REEXEC: '1' });
+  assert.deepStrictEqual(steps(t), ['claude']);
+  const u = setup(); stubUpdates(u);
+  run(u, ['--raw', '-p', 'x']);
+  assert.deepStrictEqual(steps(u), ['claude']);
+  const v = setup(); stubUpdates(v);
+  run(v, ['status']);
+  assert.deepStrictEqual(steps(v), []);
+});
+
 const claudeCalls = (s) => calls(s).filter(c => !c.su);
 const suCalls = (s) => calls(s).filter(c => c.su);
 
