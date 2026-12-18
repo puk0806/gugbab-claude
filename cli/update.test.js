@@ -382,7 +382,8 @@ test('경계: 확인 함수가 예외를 던져도 죽지 않고 되돌림, 확�
   const r2 = checkUpdate({ codeHome: t.home, stateDir: t.state, channel: 'stable', now: now() });
   assert.strictEqual(r2.skipped, 'broken');
   assert.strictEqual(head(t.home), tb);
-  assert.ok(Date.now() - t0 < 40000, '한도 안에 끝남');
+  // 한도 = 실행 확인 한도(맥 10초·윈도우 30초) × 2(시간 초과는 한 번 더 확인) + 여유
+  assert.ok(Date.now() - t0 < (process.platform === 'win32' ? 90000 : 40000), '한도 안에 끝남');
 });
 
 // ── 되돌린 커밋은 24시간 동안 다시 받아 보지 않음 (2026-12-17 리뷰 지적 — 매시간 "바꿈 → 실패 → 되돌림" 반복 방지) ──
@@ -399,7 +400,7 @@ test('정상: 되돌린 커밋을 기록하고, 한 시간 뒤 확인에서 같�
   const s = brokenOnce();
   const before = head(s.home);
   const rec = JSON.parse(fs.readFileSync(badOf(s), 'utf8'));
-  assert.strictEqual(rec.sha, sh('git rev-parse v1.1.0^{commit}', s.origin));
+  assert.strictEqual(rec.sha, sh('git rev-list -n 1 v1.1.0', s.origin)); // `^{commit}` 은 윈도우 셸이 `^` 를 지워서 못 씀
   let verified = 0;
   const v = () => { verified++; return null; };
   for (const dt of [INTERVAL_MS + 1, 5 * INTERVAL_MS, BAD_RETRY_MS - 1]) {
@@ -432,7 +433,7 @@ test('경계: 24시간이 지나면 같은 커밋도 다시 확인하고, 기록
 
 test('악성: 되돌린 커밋 기록을 위조해 업데이트를 막으려는 시도 — 미래 시각·형식 틀린 커밋·깨진 JSON·초대용량·폴더·링크는 무시하고 정상 버전을 받음', () => {
   const mk = () => { const s = setup(); pushVersion(s, 'v1.1.0', { f: '2\n' }); return s; };
-  const target = (s) => sh('git rev-parse v1.1.0^{commit}', s.origin);
+  const target = (s) => sh('git rev-list -n 1 v1.1.0', s.origin);
   const forged = [
     (s) => fs.writeFileSync(badOf(s), JSON.stringify({ sha: target(s), at: now() + 365 * BAD_RETRY_MS })),
     (s) => fs.writeFileSync(badOf(s), JSON.stringify({ sha: target(s).toUpperCase(), at: now() - 1000 })),
